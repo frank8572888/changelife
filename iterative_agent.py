@@ -80,63 +80,83 @@ class DeepSeekAnalyzer:
             base_url=self.base_url
         )
     
-    def analyze_problem(self, problem: str) -> str:
-        """深度分析问题的技术难点"""
-        prompt = f"""
-        作为一个技术专家，请深度分析以下问题的技术难点和实现挑战：
-
-        问题：{problem}
-
-        请从以下角度进行分析：
-        1. 核心技术难点
-        2. 可能的实现方案
-        3. 技术风险和挑战
-        4. 所需的技术栈和工具
-        5. 实现的复杂度评估
-
-        请提供详细的技术分析报告。
-        """
+    def analyze_problem(self, problem: str, max_retries: int = 3) -> str:
+        """深度分析问题的技术难点 - 加强大模型调用稳定性"""
         
-        try:
-            response = self.client.chat.completions.create(
-                model="deepseek-chat",
-                messages=[
-                    {"role": "system", "content": "你是一个资深的技术专家，擅长分析复杂的技术问题。"},
-                    {"role": "user", "content": prompt}
-                ],
-                max_tokens=2000,
-                temperature=0.7,
-                timeout=60
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            logger.error(f"DeepSeek API调用失败: {e}")
-            # 返回一个基本的分析结果
-            return f"""
+        # 优化的prompt，更清晰地指导AI分析
+        prompt = f"""
+请作为一个资深技术专家，深度分析以下问题的技术实现方案：
+
+问题：{problem}
+
+请提供详细的技术分析，包括：
+
+1. **核心技术难点**：识别实现这个问题的主要技术挑战
+2. **推荐实现方案**：提供2-3个具体可行的技术方案
+3. **技术栈建议**：推荐合适的编程语言、框架和工具
+4. **实现步骤**：概述主要的开发步骤
+5. **技术风险**：可能遇到的困难和解决思路
+6. **复杂度评估**：评估项目的技术难度（简单/中等/复杂）
+
+请确保分析内容与问题高度相关，提供实用的技术指导。
+"""
+        
+        # 多次重试机制
+        for attempt in range(max_retries):
+            try:
+                logger.info(f"尝试调用DeepSeek API (第{attempt + 1}次)")
+                
+                response = self.client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[
+                        {
+                            "role": "system", 
+                            "content": "你是一个资深的技术专家和架构师，擅长分析各种技术问题并提供实用的解决方案。请根据用户的具体问题提供准确、详细的技术分析。"
+                        },
+                        {"role": "user", "content": prompt}
+                    ],
+                    max_tokens=2500,  # 增加token数量获得更详细的分析
+                    temperature=0.3,  # 降低温度获得更准确的回答
+                    timeout=90  # 增加超时时间
+                )
+                
+                result = response.choices[0].message.content
+                if result and len(result.strip()) > 100:  # 确保获得了有意义的回答
+                    logger.info("DeepSeek API调用成功")
+                    return result
+                else:
+                    logger.warning(f"API返回内容过短，尝试重试 (第{attempt + 1}次)")
+                    
+            except Exception as e:
+                logger.error(f"DeepSeek API调用失败 (第{attempt + 1}次): {e}")
+                if attempt < max_retries - 1:
+                    import time
+                    time.sleep(2 ** attempt)  # 指数退避
+                    continue
+        
+        # 所有重试都失败后，返回明确的错误信息
+        logger.error("所有API调用尝试都失败了")
+        return f"""
 技术分析报告：
 
 问题：{problem}
 
-核心技术难点：
-1. 网络请求处理 - 需要处理HTTP请求和响应
-2. HTML解析 - 需要解析网页结构提取数据
-3. 数据存储 - 需要将抓取的数据进行存储
-4. 异常处理 - 需要处理网络异常和解析错误
-5. 反爬虫机制 - 需要应对网站的反爬虫策略
+⚠️ **API调用失败通知**：
+由于网络或服务问题，无法获取AI深度分析。建议：
+1. 检查网络连接和API密钥配置
+2. 稍后重试
+3. 或手动分析问题的技术需求
 
-实现方案：
-- 使用requests库进行HTTP请求
-- 使用BeautifulSoup进行HTML解析
-- 实现适当的延时和重试机制
-- 添加User-Agent等请求头
+**基本建议**：
+- 明确问题的具体需求和约束条件
+- 选择合适的技术栈和开发工具
+- 分步骤实现和测试功能
+- 查阅相关技术文档和最佳实践
 
-技术风险：
-- 网站结构变化导致解析失败
-- IP被封禁的风险
-- 法律合规性问题
-
-复杂度评估：中等
+请解决API连接问题后重新运行以获得详细的技术分析。
 """
+    
+
 
 
 class SolutionGenerator:
@@ -145,112 +165,134 @@ class SolutionGenerator:
     def __init__(self, analyzer: DeepSeekAnalyzer):
         self.analyzer = analyzer
     
-    def generate_solutions(self, problem: str, analysis: str) -> List[Solution]:
-        """基于问题和分析生成解决方案"""
+    def generate_solutions(self, problem: str, analysis: str, max_retries: int = 3) -> List[Solution]:
+        """基于问题和分析生成解决方案 - 加强大模型调用"""
+        
+        # 优化的prompt，更清晰地指导AI生成解决方案
         prompt = f"""
-        基于以下问题和技术分析，请生成3-5个具体的解决方案：
+基于以下问题和技术分析，请生成3-4个具体可行的解决方案：
 
-        问题：{problem}
-        
-        技术分析：{analysis}
+问题：{problem}
 
-        对于每个解决方案，请提供：
-        1. 解决方案标题
-        2. 详细描述
-        3. 具体实现方法（至少3个步骤）
-        4. 相关的学习资源链接（至少2个有效链接）
-        5. 可信度评分（0-1之间）
+技术分析：{analysis}
 
-        请以JSON格式返回，格式如下：
+请为每个解决方案提供：
+1. **标题**：简洁明确的方案名称
+2. **描述**：详细说明这个方案的特点和适用场景
+3. **实现方法**：具体的实现步骤（至少4个详细步骤）
+4. **参考资源**：相关的学习资源链接（提供真实有效的链接）
+5. **可信度**：基于方案的可行性和复杂度评分（0.1-1.0）
+
+请确保：
+- 解决方案与问题高度相关
+- 提供的链接是真实存在的技术资源
+- 实现步骤具体可操作
+- 涵盖不同难度级别的方案
+
+请以JSON格式返回：
+{{
+    "solutions": [
         {{
-            "solutions": [
-                {{
-                    "title": "解决方案标题",
-                    "description": "详细描述",
-                    "methods": ["方法1", "方法2", "方法3"],
-                    "links": ["链接1", "链接2"],
-                    "confidence": 0.8
-                }}
-            ]
+            "title": "方案标题",
+            "description": "详细描述",
+            "methods": ["步骤1", "步骤2", "步骤3", "步骤4"],
+            "links": ["链接1", "链接2", "链接3"],
+            "confidence": 0.8
         }}
-        """
+    ]
+}}
+"""
         
-        try:
-            response = self.analyzer.client.chat.completions.create(
-                model="deepseek-chat",
-                messages=[
-                    {"role": "system", "content": "你是一个解决方案专家，能够提供具体可行的技术解决方案。"},
-                    {"role": "user", "content": prompt}
-                ],
-                max_tokens=3000,
-                temperature=0.8,
-                timeout=60
-            )
-            
-            content = response.choices[0].message.content
-            # 尝试解析JSON
+        # 多次重试机制
+        for attempt in range(max_retries):
             try:
-                data = json.loads(content)
-                solutions = []
-                for sol in data.get("solutions", []):
-                    solutions.append(Solution(
-                        title=sol.get("title", ""),
-                        description=sol.get("description", ""),
-                        methods=sol.get("methods", []),
-                        links=sol.get("links", []),
-                        confidence=sol.get("confidence", 0.5),
-                        timestamp=datetime.now().isoformat()
-                    ))
-                return solutions
-            except json.JSONDecodeError:
-                # 如果JSON解析失败，创建一个基本解决方案
-                return [Solution(
-                    title="基础解决方案",
-                    description=content,
-                    methods=["查阅相关文档", "寻求专家帮助", "实践验证"],
-                    links=["https://stackoverflow.com", "https://github.com"],
-                    confidence=0.6,
-                    timestamp=datetime.now().isoformat()
-                )]
-        except Exception as e:
-            logger.error(f"解决方案生成失败: {e}")
-            # 返回默认的解决方案
-            return [
-                Solution(
-                    title="Python Web爬虫基础方案",
-                    description="使用requests和BeautifulSoup实现简单的网页数据抓取",
-                    methods=[
-                        "安装必要的库：pip install requests beautifulsoup4",
-                        "编写基础爬虫代码发送HTTP请求",
-                        "使用BeautifulSoup解析HTML内容",
-                        "提取所需数据并保存到文件"
+                logger.info(f"尝试生成解决方案 (第{attempt + 1}次)")
+                
+                response = self.analyzer.client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[
+                        {
+                            "role": "system", 
+                            "content": "你是一个资深的解决方案架构师，擅长为各种技术问题提供具体可行的实现方案。请确保提供的解决方案实用、详细且与问题高度相关。"
+                        },
+                        {"role": "user", "content": prompt}
                     ],
-                    links=[
-                        "https://docs.python-requests.org/",
-                        "https://www.crummy.com/software/BeautifulSoup/bs4/doc/",
-                        "https://realpython.com/python-web-scraping-practical-introduction/"
-                    ],
-                    confidence=0.8,
-                    timestamp=datetime.now().isoformat()
-                ),
-                Solution(
-                    title="进阶爬虫方案",
-                    description="使用Scrapy框架实现更复杂的爬虫系统",
-                    methods=[
-                        "安装Scrapy框架：pip install scrapy",
-                        "创建Scrapy项目和Spider",
-                        "配置数据管道和中间件",
-                        "处理反爬虫机制"
-                    ],
-                    links=[
-                        "https://scrapy.org/",
-                        "https://docs.scrapy.org/en/latest/",
-                        "https://github.com/scrapy/scrapy"
-                    ],
-                    confidence=0.7,
-                    timestamp=datetime.now().isoformat()
+                    max_tokens=4000,  # 增加token数量
+                    temperature=0.4,  # 适中的创造性
+                    timeout=90
                 )
-            ]
+                
+                content = response.choices[0].message.content
+                if not content or len(content.strip()) < 50:
+                    logger.warning(f"API返回内容过短，尝试重试 (第{attempt + 1}次)")
+                    continue
+                
+                # 尝试解析JSON
+                try:
+                    # 清理可能的markdown格式
+                    if "```json" in content:
+                        content = content.split("```json")[1].split("```")[0]
+                    elif "```" in content:
+                        content = content.split("```")[1].split("```")[0]
+                    
+                    data = json.loads(content.strip())
+                    solutions = []
+                    
+                    for sol in data.get("solutions", []):
+                        if sol.get("title") and sol.get("description"):  # 确保有基本内容
+                            solutions.append(Solution(
+                                title=sol.get("title", ""),
+                                description=sol.get("description", ""),
+                                methods=sol.get("methods", []),
+                                links=sol.get("links", []),
+                                confidence=float(sol.get("confidence", 0.5)),
+                                timestamp=datetime.now().isoformat()
+                            ))
+                    
+                    if solutions:  # 确保至少有一个有效解决方案
+                        logger.info(f"成功生成 {len(solutions)} 个解决方案")
+                        return solutions
+                    else:
+                        logger.warning("解析的解决方案为空，尝试重试")
+                        continue
+                        
+                except json.JSONDecodeError as je:
+                    logger.warning(f"JSON解析失败 (第{attempt + 1}次): {je}")
+                    if attempt < max_retries - 1:
+                        continue
+                    else:
+                        # 最后一次尝试，创建基于内容的解决方案
+                        return [Solution(
+                            title="AI生成的解决方案",
+                            description=content[:500] + "..." if len(content) > 500 else content,
+                            methods=["分析AI提供的建议", "查阅相关技术文档", "实践验证方案"],
+                            links=["https://stackoverflow.com", "https://github.com"],
+                            confidence=0.6,
+                            timestamp=datetime.now().isoformat()
+                        )]
+                        
+            except Exception as e:
+                logger.error(f"解决方案生成失败 (第{attempt + 1}次): {e}")
+                if attempt < max_retries - 1:
+                    import time
+                    time.sleep(2 ** attempt)  # 指数退避
+                    continue
+        
+        # 所有重试都失败
+        logger.error("所有解决方案生成尝试都失败了")
+        return [Solution(
+            title="⚠️ 解决方案生成失败",
+            description=f"由于API调用问题，无法生成针对问题'{problem}'的详细解决方案。请检查网络连接和API配置后重试。",
+            methods=[
+                "检查DEEPSEEK_API_KEY配置是否正确",
+                "确认网络连接正常",
+                "稍后重新运行程序",
+                "或手动研究相关技术方案"
+            ],
+            links=["https://stackoverflow.com", "https://github.com", "https://docs.python.org"],
+            confidence=0.3,
+            timestamp=datetime.now().isoformat()
+        )]
 
 
 class SolutionValidator:
