@@ -49,6 +49,7 @@ class ValidationResult:
     is_accessible: bool
     is_relevant: bool
     content_summary: str
+    extracted_solution: str  # 从链接内容中提取的解决方案
     score: float
 
 
@@ -253,21 +254,27 @@ class SolutionGenerator:
 
 
 class SolutionValidator:
-    """解决方案验证器"""
+    """解决方案验证器 - 深度内容提取和分析"""
     
-    def __init__(self):
+    def __init__(self, analyzer=None):
         self.session = requests.Session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         })
+        self.analyzer = analyzer  # DeepSeek分析器，用于内容分析
     
     def validate_link(self, link: str) -> Tuple[bool, str]:
         """验证链接是否可访问并获取内容摘要"""
         try:
-            response = self.session.get(link, timeout=10)
+            response = self.session.get(link, timeout=15)
             if response.status_code == 200:
                 soup = BeautifulSoup(response.content, 'html.parser')
-                # 获取页面标题和描述
+                
+                # 移除脚本和样式标签
+                for script in soup(["script", "style"]):
+                    script.decompose()
+                
+                # 获取页面标题
                 title = soup.find('title')
                 title_text = title.get_text().strip() if title else ""
                 
@@ -275,26 +282,117 @@ class SolutionValidator:
                 meta_desc = soup.find('meta', attrs={'name': 'description'})
                 desc_text = meta_desc.get('content', '') if meta_desc else ""
                 
-                # 获取页面主要内容的前200字符
-                content = soup.get_text()[:200].strip()
+                # 提取主要内容
+                main_content = self._extract_main_content(soup)
                 
-                summary = f"标题: {title_text}\n描述: {desc_text}\n内容预览: {content}"
+                summary = f"标题: {title_text}\n描述: {desc_text}\n主要内容: {main_content[:500]}..."
                 return True, summary
             else:
                 return False, f"HTTP {response.status_code}"
         except Exception as e:
             return False, f"访问失败: {str(e)}"
     
+    def _extract_main_content(self, soup: BeautifulSoup) -> str:
+        """提取网页主要内容"""
+        # 尝试找到主要内容区域
+        main_selectors = [
+            'main', 'article', '.content', '#content', 
+            '.post-content', '.entry-content', '.article-content',
+            '.documentation', '.docs', '.tutorial'
+        ]
+        
+        main_content = ""
+        for selector in main_selectors:
+            elements = soup.select(selector)
+            if elements:
+                main_content = elements[0].get_text(separator=' ', strip=True)
+                break
+        
+        # 如果没找到主要内容区域，使用body
+        if not main_content:
+            body = soup.find('body')
+            if body:
+                main_content = body.get_text(separator=' ', strip=True)
+        
+        return main_content
+    
+    def extract_solution_from_content(self, content: str, problem: str) -> str:
+        """从内容中提取解决方案"""
+        if not self.analyzer:
+            return "无法分析内容：缺少分析器"
+        
+        # 限制内容长度，避免API调用过长
+        content_snippet = content[:3000] if len(content) > 3000 else content
+        
+        prompt = f"""
+        请从以下网页内容中提取与问题相关的具体解决方法：
+
+        问题：{problem}
+
+        网页内容：
+        {content_snippet}
+
+        请提取并总结：
+        1. 与问题直接相关的解决步骤
+        2. 关键代码示例（如果有）
+        3. 重要的技术要点
+        4. 注意事项和最佳实践
+
+        如果内容与问题不相关，请说明"内容不相关"。
+        请用中文回答，保持简洁明了。
+        """
+        
+        try:
+            response = self.analyzer.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {"role": "system", "content": "你是一个技术内容分析专家，擅长从技术文档中提取关键信息。"},
+                    {"role": "user", "content": prompt}
+                ],
+                max_tokens=1500,
+                temperature=0.3,
+                timeout=30
+            )
+            return response.choices[0].message.content
+        except Exception as e:
+            logger.error(f"内容分析失败: {e}")
+            return f"内容分析失败: {str(e)}"
+    
     def validate_solutions(self, solutions: List[Solution], problem: str) -> List[ValidationResult]:
-        """验证解决方案中的链接"""
+        """验证解决方案中的链接并提取具体解决方案"""
         validations = []
         
         for solution in solutions:
             for link in solution.links:
-                is_accessible, content_summary = self.validate_link(link)
+                console.print(f"  🔍 分析链接: {link}")
                 
-                # 简单的相关性评分（基于关键词匹配）
-                relevance_score = self._calculate_relevance(problem, content_summary)
+                is_accessible, content_summary = self.validate_link(link)
+                extracted_solution = ""
+                relevance_score = 0.0
+                
+                if is_accessible:
+                    # 提取完整内容用于解决方案分析
+                    try:
+                        response = self.session.get(link, timeout=15)
+                        if response.status_code == 200:
+                            soup = BeautifulSoup(response.content, 'html.parser')
+                            # 移除脚本和样式
+                            for script in soup(["script", "style"]):
+                                script.decompose()
+                            full_content = self._extract_main_content(soup)
+                            
+                            # 从内容中提取解决方案
+                            extracted_solution = self.extract_solution_from_content(full_content, problem)
+                            
+                            # 基于提取的解决方案计算相关性
+                            if "内容不相关" not in extracted_solution and "分析失败" not in extracted_solution:
+                                relevance_score = self._calculate_solution_relevance(problem, extracted_solution)
+                            else:
+                                relevance_score = 0.1
+                    except Exception as e:
+                        logger.error(f"深度分析链接失败 {link}: {e}")
+                        extracted_solution = f"深度分析失败: {str(e)}"
+                
                 is_relevant = relevance_score > 0.3
                 
                 validations.append(ValidationResult(
@@ -302,13 +400,14 @@ class SolutionValidator:
                     is_accessible=is_accessible,
                     is_relevant=is_relevant,
                     content_summary=content_summary,
+                    extracted_solution=extracted_solution,
                     score=relevance_score if is_accessible else 0.0
                 ))
         
         return validations
     
     def _calculate_relevance(self, problem: str, content: str) -> float:
-        """计算内容与问题的相关性"""
+        """计算内容与问题的相关性（基础方法）"""
         if not content:
             return 0.0
         
@@ -320,6 +419,31 @@ class SolutionValidator:
         total_words = len(problem_words.union(content_words))
         
         return overlap / total_words if total_words > 0 else 0.0
+    
+    def _calculate_solution_relevance(self, problem: str, solution: str) -> float:
+        """基于提取的解决方案计算相关性（更准确）"""
+        if not solution or len(solution.strip()) < 50:
+            return 0.1
+        
+        # 检查是否包含关键解决方案指标
+        solution_indicators = [
+            "步骤", "方法", "实现", "代码", "示例", "教程", 
+            "安装", "配置", "使用", "解决", "处理", "操作"
+        ]
+        
+        indicator_count = sum(1 for indicator in solution_indicators if indicator in solution)
+        
+        # 基础相关性（词汇重叠）
+        base_relevance = self._calculate_relevance(problem, solution)
+        
+        # 解决方案质量加权
+        quality_bonus = min(indicator_count * 0.1, 0.4)  # 最多加0.4分
+        
+        # 长度加权（更长的解决方案通常更详细）
+        length_bonus = min(len(solution) / 1000 * 0.1, 0.2)  # 最多加0.2分
+        
+        final_score = base_relevance + quality_bonus + length_bonus
+        return min(final_score, 1.0)  # 确保不超过1.0
 
 
 class IterativeOptimizer:
@@ -461,7 +585,7 @@ class DocumentGenerator:
             
             doc_content += f"\n**可信度**: {solution.confidence:.1%}\n\n"
         
-        # 添加验证结果
+        # 添加验证结果和提取的解决方案
         doc_content += """## 资源验证结果
 
 | 链接 | 可访问 | 相关性 | 评分 |
@@ -472,6 +596,15 @@ class DocumentGenerator:
             accessible = "✅" if validation.is_accessible else "❌"
             relevant = "✅" if validation.is_relevant else "❌"
             doc_content += f"| {validation.link} | {accessible} | {relevant} | {validation.score:.2f} |\n"
+        
+        # 添加从链接中提取的具体解决方案
+        doc_content += "\n## 从资源中提取的解决方案\n\n"
+        
+        for i, validation in enumerate(final_result.validations, 1):
+            if validation.is_accessible and validation.extracted_solution:
+                doc_content += f"### 资源 {i}: {validation.link}\n\n"
+                doc_content += f"**提取的解决方案**:\n{validation.extracted_solution}\n\n"
+                doc_content += f"**相关性评分**: {validation.score:.2f}\n\n---\n\n"
         
         # 添加迭代历史
         if len(results) > 1:
@@ -505,7 +638,7 @@ class IterativeAgent:
     def __init__(self):
         self.analyzer = DeepSeekAnalyzer()
         self.solution_generator = SolutionGenerator(self.analyzer)
-        self.validator = SolutionValidator()
+        self.validator = SolutionValidator(self.analyzer)  # 传递analyzer
         self.optimizer = IterativeOptimizer(self.analyzer)
         self.knowledge_manager = KnowledgeManager()
         self.document_generator = DocumentGenerator()
